@@ -1,10 +1,10 @@
 [package]
 name = "anycms-config"
-version = "0.2.2"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "AnyCMS config library."
-license = "MIT"
-homepage = "https://anycms.org"
+license.workspace = true
+homepage.workspace = true
 
 [dependencies]
 serde = { workspace = true }

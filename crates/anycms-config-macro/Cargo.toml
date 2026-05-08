@@ -1,10 +1,10 @@
 [package]
 name = "anycms-config-macro"
-version = "0.2.1"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "AnyCMS config macro library."
-license = "MIT"
-homepage = "https://anycms.org"
+license.workspace = true
+homepage.workspace = true
 
 [lib]
 proc-macro = true
