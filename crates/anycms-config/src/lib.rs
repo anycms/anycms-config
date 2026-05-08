@@ -1,7 +1,16 @@
 //! 配置管理模块，支持全局缓存配置
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
 use std::fs;
+use std::sync::{OnceLock, RwLock};
 
 use serde::de::DeserializeOwned;
+
+fn registry() -> &'static RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>> {
+    static REGISTRY: OnceLock<RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>> =
+        OnceLock::new();
+    REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+}
 
 /// 配置trait，定义配置加载行为
 pub trait Config: Default + DeserializeOwned {
@@ -20,52 +29,44 @@ pub trait Config: Default + DeserializeOwned {
 }
 
 /// 带缓存的配置trait
-pub trait CachedConfig: Config + Sized {
+pub trait CachedConfig: Config + Sized + Send + Sync + 'static {
     /// 获取缓存实例
-    fn get() -> &'static Self;
+    fn get() -> &'static Self {
+        let key = TypeId::of::<Self>();
+        {
+            let reg = registry().read().unwrap();
+            if let Some(cached) = reg.get(&key) {
+                let r = cached.downcast_ref::<Self>().unwrap();
+                return unsafe { &*(r as *const Self) };
+            }
+        }
+        let mut reg = registry().write().unwrap();
+        if let Some(cached) = reg.get(&key) {
+            let r = cached.downcast_ref::<Self>().unwrap();
+            return unsafe { &*(r as *const Self) };
+        }
+        let val = Self::load();
+        reg.insert(key, Box::new(val));
+        let r = reg.get(&key).unwrap().downcast_ref::<Self>().unwrap();
+        unsafe { &*(r as *const Self) }
+    }
 
     /// 重新从文件加载配置并更新缓存
-    fn reload() -> &'static Self;
+    fn reload() -> &'static Self {
+        let key = TypeId::of::<Self>();
+        let mut reg = registry().write().unwrap();
+        let val = Self::load();
+        reg.insert(key, Box::new(val));
+        let r = reg.get(&key).unwrap().downcast_ref::<Self>().unwrap();
+        unsafe { &*(r as *const Self) }
+    }
 }
 
 /// 为具体类型实现缓存
 #[macro_export]
 macro_rules! cached_config {
     ($type:ty) => {
-        impl $crate::CachedConfig for $type {
-            fn get() -> &'static Self {
-                static INSTANCE: std::sync::RwLock<Option<$type>> =
-                    std::sync::RwLock::new(None);
-                let lock = INSTANCE.read().unwrap();
-                if let Some(ref val) = *lock {
-                    unsafe {
-                        // SAFETY: The value lives in a static RwLock and is never dropped.
-                        &*(val as *const $type)
-                    }
-                } else {
-                    drop(lock);
-                    let mut lock = INSTANCE.write().unwrap();
-                    let val = <$type as $crate::Config>::load();
-                    *lock = Some(val);
-                    let ref_val = lock.as_ref().unwrap();
-                    unsafe {
-                        &*(ref_val as *const $type)
-                    }
-                }
-            }
-
-            fn reload() -> &'static Self {
-                static INSTANCE: std::sync::RwLock<Option<$type>> =
-                    std::sync::RwLock::new(None);
-                let mut lock = INSTANCE.write().unwrap();
-                let val = <$type as $crate::Config>::load();
-                *lock = Some(val);
-                let ref_val = lock.as_ref().unwrap();
-                unsafe {
-                    &*(ref_val as *const $type)
-                }
-            }
-        }
+        impl $crate::CachedConfig for $type {}
     };
 }
 

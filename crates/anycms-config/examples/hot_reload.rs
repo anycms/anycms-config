@@ -52,4 +52,11 @@ debug = false
         "Reloaded: title={}, debug={}",
         config.title, config.debug
     );
+
+     let config = get_config::<AppSetting>();
+
+     println!(
+        "read again: title={}, debug={}",
+        config.title, config.debug
+    );
 }
