@@ -1,6 +1,7 @@
 
 publish:
-    cargo publish --registry r404
+    cargo publish --registry r404 -p anycms-config-macro
+    cargo publish --registry r404 -p anycms-config
 
 release-patch:
     cargo release patch --registry r404 --execute
