@@ -1,0 +1,31 @@
+[package]
+name = "anycms-config"
+version = "0.2.2"
+edition = "2024"
+description = "AnyCMS config library."
+license = "MIT"
+homepage = "https://anycms.org"
+
+[dependencies]
+serde = { workspace = true }
+toml = "0.9.5"
+anycms-config-macro = { path = "../anycms-config-macro" }
+
+[dev-dependencies]
+serde_json = "1.0.142"
+
+[[example]]
+name = "basic"
+path = "../../examples/basic.rs"
+
+[[example]]
+name = "macro_usage"
+path = "../../examples/macro_usage.rs"
+
+[[example]]
+name = "fallback_default"
+path = "../../examples/fallback_default.rs"
+
+[[example]]
+name = "without_cache"
+path = "../../examples/without_cache.rs"
