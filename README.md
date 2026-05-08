@@ -4,7 +4,8 @@ AnyCMS 配置管理库，支持 TOML 配置文件加载、全局缓存和热更�
 
 ## 功能
 
-- **配置加载** — 从 TOML 文件加载配置，文件不存在时自动 fallback 到 `Default`
+- **编译时嵌入** — `#[config]` 宏通过 `include_str!` 在编译时嵌入配置文件内容
+- **深度合并** — 运行时文件深度合并到编译时默认值上，部分覆盖不影响未覆盖字段
 - **全局缓存** — `RwLock` 实现的线程安全单例缓存，避免重复读取文件
 - **热更新** — 支持 `reload_config()` 手动刷新缓存
 - **过程宏** — `#[config("path")]` 一行代码自动实现 `Config` trait
@@ -54,6 +55,32 @@ fn main() {
 }
 ```
 
+### 编译时嵌入 + 运行时合并
+
+使用 `#[config]` 宏时，配置文件会在编译时通过 `include_str!` 嵌入到二进制中。运行时行为：
+
+- **无运行时文件** → 使用编译时嵌入的完整配置
+- **部分运行时覆盖** → 深度合并，只覆盖指定字段，其余保留编译默认值
+- **完整运行时覆盖** → 所有字段使用运行时值
+
+```rust
+// 编译时嵌入 config/app.toml 的内容
+#[config("config/app.toml")]
+#[derive(Debug, Default, Deserialize)]
+struct AppConfig {
+    name: String,
+    version: String,
+    debug: bool,
+}
+
+// 运行时 config/app.toml 只包含：
+//   name = "my-app-prod"
+//   debug = true
+// → version 保留编译时的默认值
+
+let config = get_config::<AppConfig>();
+```
+
 ### 热更新
 
 ```rust
@@ -70,7 +97,7 @@ let config = reload_config::<AppConfig>();
 
 | 函数 | 说明 |
 |------|------|
-| `Config::load()` | 每次从磁盘读取，不缓存 |
+| `Config::load()` | 合并编译时默认值和运行时文件，不缓存 |
 | `get_config::<T>()` | 读取缓存（首次自动加载） |
 | `reload_config::<T>()` | 强制重新从磁盘加载并更新缓存 |
 
@@ -79,8 +106,9 @@ let config = reload_config::<AppConfig>();
 ```bash
 cargo run --example basic             # 手动实现 + 缓存
 cargo run --example macro_usage       # 过程宏
+cargo run --example compiled_default  # 编译时嵌入 + 运行时合并
 cargo run --example hot_reload        # 热更新
-cargo run --example fallback_default  # 文件不存在时 fallback
+cargo run --example fallback_default  # 无运行时文件时使用编译时默认值
 cargo run --example without_cache     # 不使用缓存
 ```
 
