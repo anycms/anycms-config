@@ -9,7 +9,7 @@ homepage.workspace = true
 [dependencies]
 serde = { workspace = true }
 toml = "0.9.5"
-anycms-config-macro = { path = "../anycms-config-macro" }
+anycms-config-macro = { workspace = true }
 
 [dev-dependencies]
 serde_json = "1.0.142"
