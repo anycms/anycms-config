@@ -14,15 +14,6 @@ pub fn config(args: TokenStream, input: TokenStream) -> TokenStream {
 
         impl ::anycms_config::Config for #struct_name {
             const PATH: &'static str = #config_path;
-
-            fn load() -> Self {
-                match std::fs::read_to_string(Self::PATH) {
-                    Ok(content) => toml::from_str(&content).unwrap_or_else(|err| {
-                        panic!("Failed to parse config file at {}: {}", Self::PATH, err);
-                    }),
-                    Err(_) => Self::default(),
-                }
-            }
         }
         ::anycms_config::cached_config!(#struct_name);
     };

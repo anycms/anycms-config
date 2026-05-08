@@ -23,6 +23,9 @@ pub trait Config: Default + DeserializeOwned {
 pub trait CachedConfig: Config + Sized {
     /// 获取缓存实例
     fn get() -> &'static Self;
+
+    /// 重新从文件加载配置并更新缓存
+    fn reload() -> &'static Self;
 }
 
 /// 为具体类型实现缓存
@@ -31,8 +34,36 @@ macro_rules! cached_config {
     ($type:ty) => {
         impl $crate::CachedConfig for $type {
             fn get() -> &'static Self {
-                static INSTANCE: std::sync::OnceLock<$type> = std::sync::OnceLock::new();
-                INSTANCE.get_or_init(|| <$type as $crate::Config>::load())
+                static INSTANCE: std::sync::RwLock<Option<$type>> =
+                    std::sync::RwLock::new(None);
+                let lock = INSTANCE.read().unwrap();
+                if let Some(ref val) = *lock {
+                    unsafe {
+                        // SAFETY: The value lives in a static RwLock and is never dropped.
+                        &*(val as *const $type)
+                    }
+                } else {
+                    drop(lock);
+                    let mut lock = INSTANCE.write().unwrap();
+                    let val = <$type as $crate::Config>::load();
+                    *lock = Some(val);
+                    let ref_val = lock.as_ref().unwrap();
+                    unsafe {
+                        &*(ref_val as *const $type)
+                    }
+                }
+            }
+
+            fn reload() -> &'static Self {
+                static INSTANCE: std::sync::RwLock<Option<$type>> =
+                    std::sync::RwLock::new(None);
+                let mut lock = INSTANCE.write().unwrap();
+                let val = <$type as $crate::Config>::load();
+                *lock = Some(val);
+                let ref_val = lock.as_ref().unwrap();
+                unsafe {
+                    &*(ref_val as *const $type)
+                }
             }
         }
     };
@@ -41,6 +72,11 @@ macro_rules! cached_config {
 /// 全局获取配置（使用缓存）
 pub fn get_config<T: CachedConfig>() -> &'static T {
     T::get()
+}
+
+/// 重新从文件加载配置并更新缓存
+pub fn reload_config<T: CachedConfig>() -> &'static T {
+    T::reload()
 }
 
 pub use anycms_config_macro::config;
