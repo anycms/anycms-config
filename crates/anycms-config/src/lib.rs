@@ -12,19 +12,69 @@ fn registry() -> &'static RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>> {
     REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// 深度合并 TOML 值：override 中的字段覆盖 base，缺失字段保留 base 的值
+fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
+    match (base, override_val) {
+        (toml::Value::Table(base_table), toml::Value::Table(override_table)) => {
+            for (key, value) in override_table {
+                match base_table.get_mut(key) {
+                    Some(base_value) => merge_toml(base_value, value),
+                    None => {
+                        base_table.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, override_val) => *base = override_val.clone(),
+    }
+}
+
 /// 配置trait，定义配置加载行为
 pub trait Config: Default + DeserializeOwned {
     /// 配置文件的路径
     const PATH: &'static str;
 
-    /// 加载配置（每次调用都会从文件读取）
+    /// 编译时内嵌的默认配置内容（通过 include_str! 嵌入）
+    const COMPILED_DEFAULT: &'static str = "";
+
+    /// 加载配置：以编译时内嵌内容为基础，运行时文件深度合并覆盖
     fn load() -> Self {
-        match fs::read_to_string(Self::PATH) {
-            Ok(content) => toml::from_str(&content).unwrap_or_else(|err| {
-                panic!("Failed to parse config file at {}: {}", Self::PATH, err);
-            }),
-            Err(_) => Self::default(),
+        let has_compiled = !Self::COMPILED_DEFAULT.is_empty();
+        let runtime_content = fs::read_to_string(Self::PATH).ok();
+
+        // 既无编译时默认也无运行时文件 → Default
+        if !has_compiled && runtime_content.is_none() {
+            return Self::default();
         }
+
+        // 解析编译时默认作为基础
+        let mut base: toml::Value = if has_compiled {
+            toml::from_str(Self::COMPILED_DEFAULT).unwrap_or_else(|err| {
+                panic!(
+                    "Failed to parse compiled default config for {}: {}",
+                    std::any::type_name::<Self>(),
+                    err
+                );
+            })
+        } else {
+            toml::Value::Table(toml::map::Map::new())
+        };
+
+        // 运行时文件深度合并到基础配置上
+        if let Some(content) = runtime_content {
+            let runtime: toml::Value = toml::from_str(&content).unwrap_or_else(|err| {
+                panic!("Failed to parse config file at {}: {}", Self::PATH, err);
+            });
+            merge_toml(&mut base, &runtime);
+        }
+
+        base.try_into().unwrap_or_else(|err| {
+            panic!(
+                "Failed to deserialize config for {}: {}",
+                std::any::type_name::<Self>(),
+                err
+            )
+        })
     }
 }
 

@@ -1,0 +1,4 @@
+
+name = "My CMS"
+database_url = "mysql://localhost:3306/anycms"
+max_connections = 10

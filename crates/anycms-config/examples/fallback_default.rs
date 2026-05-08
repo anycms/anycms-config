@@ -1,4 +1,7 @@
-//! Demonstrates fallback to Default when config file is missing.
+//! Demonstrates fallback to compiled-in default when runtime file is missing.
+//!
+//! The compiled default has `host = "compiled-default-host"` and `port = 3000`.
+//! Since we delete the runtime file, those compiled defaults are used.
 //!
 //! Run with: `cargo run --example fallback_default`
 
@@ -13,11 +16,20 @@ struct MissingConfig {
 }
 
 fn main() {
-    // Ensure the file does NOT exist — config will fall back to Default
+    // Ensure the file does NOT exist — config will use compiled-in defaults
     let _ = std::fs::remove_file("examples/data/nonexistent.toml");
 
     let config = get_config::<MissingConfig>();
-    println!("Config file not found, using defaults:");
+    println!("Runtime file missing, using compiled-in defaults:");
     println!("Host: {:?}", config.host);
     println!("Port: {}", config.port);
+
+    // Restore file for future compilations
+    std::fs::write(
+        "examples/data/nonexistent.toml",
+        r#"host = "compiled-default-host"
+port = 3000
+"#,
+    )
+    .unwrap();
 }
