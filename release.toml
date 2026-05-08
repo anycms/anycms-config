@@ -1,5 +1,4 @@
 shared-version = true
 consolidate-commits = true
 pre-release-hook = ["git", "cliff", "-o", "CHANGELOG.md", "--tag", "{{version}}"]
-disable-publish = true
-disable-push = true
+publish = false
