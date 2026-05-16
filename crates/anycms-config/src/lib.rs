@@ -1,10 +1,42 @@
-//! 配置管理模块，支持编译时内嵌、深度合并、全局缓存和热重载。
+//! 配置管理模块，支持编译时内嵌、深度合并、全局缓存、环境变量覆盖和热重载。
 //!
 //! # 错误处理
 //!
 //! 所有加载操作提供两组 API：
 //! - `try_load()` / `try_get()` / `try_reload()` — 返回 `Result`，适合需要优雅降级的场景
 //! - `load()` / `get()` / `reload()` — 失败时 panic，适合启动阶段配置不可缺的场景
+//!
+//! # 环境变量
+//!
+//! 支持两种环境变量覆盖方式（可叠加使用）：
+//!
+//! ## 1. 字符串插值 `${VAR}`
+//!
+//! 在 TOML 配置文件中使用 `${VAR}` 或 `${VAR:default}` 占位符，
+//! 加载时自动替换为环境变量值：
+//!
+//! ```toml
+//! database_url = "postgres://${DB_USER}:${DB_PASS}@${DB_HOST:localhost}:5432/mydb"
+//! ```
+//!
+//! ## 2. ENV_PREFIX 前缀覆盖
+//!
+//! 设置 `ENV_PREFIX` 后，系统会扫描所有以该前缀开头的环境变量并覆盖配置值。
+//! 使用 `__`（双下划线）表示嵌套路径：
+//!
+//! ```bash
+//! APP_NAME=production APP_DATABASE__HOST=db.prod.com ./my-app
+//! ```
+//!
+//! 映射规则：`APP_DATABASE__MAX_CONNECTIONS` → `database.max_connections`
+//!
+//! # 校验
+//!
+//! 实现 `Config::validate(&self)` 方法可在加载后自动执行校验逻辑。
+//!
+//! # 文件监听
+//!
+//! 启用 `watch` feature 后可使用 `watch_config::<T>()` 自动监听文件变更并热重载。
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fs;
@@ -35,13 +67,122 @@ fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
     }
 }
 
+// ── 环境变量解析 ──────────────────────────────────────────────────────
+
+/// 解析字符串中的 `${VAR}` 和 `${VAR:default}` 占位符，替换为环境变量值。
+///
+/// - `${VAR}` → 环境变量值，未设置时保留原始文本
+/// - `${VAR:default}` → 环境变量值，未设置时使用 default
+fn resolve_env_string(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' && chars.peek() == Some(&'{') {
+            chars.next(); // skip '{'
+            let mut var_part = String::new();
+            while let Some(&nc) = chars.peek() {
+                if nc == '}' {
+                    chars.next();
+                    break;
+                }
+                var_part.push(chars.next().unwrap());
+            }
+            let (var_name, default) = match var_part.find(':') {
+                Some(pos) => (&var_part[..pos], Some(&var_part[pos + 1..])),
+                None => (var_part.as_str(), None),
+            };
+            match std::env::var(var_name) {
+                Ok(val) => result.push_str(&val),
+                Err(_) => match default {
+                    Some(def) => result.push_str(def),
+                    None => result.push_str(&format!("${{{var_name}}}")),
+                },
+            }
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
+/// 递归遍历 TOML 值树，对所有字符串值解析环境变量占位符。
+fn resolve_env_vars(value: &mut toml::Value) {
+    match value {
+        toml::Value::String(s) => *s = resolve_env_string(s),
+        toml::Value::Table(table) => {
+            for (_, v) in table.iter_mut() {
+                resolve_env_vars(v);
+            }
+        }
+        toml::Value::Array(arr) => arr.iter_mut().for_each(resolve_env_vars),
+        _ => {}
+    }
+}
+
+/// 根据环境变量前缀覆盖 TOML 配置值。
+///
+/// 映射规则：`PREFIX_SECTION__KEY` → `section.key`
+/// 使用 `__`（双下划线）表示嵌套层级，单下划线视为键名的一部分。
+fn apply_env_overrides(base: &mut toml::Value, prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    for (key, value) in std::env::vars() {
+        if let Some(rest) = key.strip_prefix(prefix) {
+            if rest.is_empty() {
+                continue;
+            }
+            let path: Vec<String> = rest.split("__").map(|s| s.to_lowercase()).collect();
+            set_toml_path(base, &path, value);
+        }
+    }
+}
+
+/// 根据 TOML 路径设置值，自动创建中间表。
+fn set_toml_path(value: &mut toml::Value, path: &[String], env_value: String) {
+    if path.is_empty() {
+        return;
+    }
+    if let toml::Value::Table(table) = value {
+        if path.len() == 1 {
+            table.insert(path[0].clone(), infer_toml_value(&env_value));
+        } else {
+            let child = table
+                .entry(&path[0])
+                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
+            set_toml_path(child, &path[1..], env_value);
+        }
+    }
+}
+
+/// 将环境变量字符串推断为合适的 TOML 值类型。
+fn infer_toml_value(s: &str) -> toml::Value {
+    if s.eq_ignore_ascii_case("true") {
+        return toml::Value::Boolean(true);
+    }
+    if s.eq_ignore_ascii_case("false") {
+        return toml::Value::Boolean(false);
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        return toml::Value::Integer(i);
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        return toml::Value::Float(f);
+    }
+    toml::Value::String(s.to_string())
+}
+
+// ── 错误类型 ─────────────────────────────────────────────────────────
+
 /// 配置加载过程中可能发生的错误。
 #[derive(Debug)]
 pub enum ConfigError {
-    /// 读取配置文件时发生 I/O 错误（文件不存在以外的错误）
+    /// 读取配置文件时发生 I/O 错误
     Io(std::io::Error),
     /// TOML 解析或反序列化失败
     Parse(toml::de::Error),
+    /// 配置校验失败
+    Validation(String),
 }
 
 impl std::fmt::Display for ConfigError {
@@ -49,6 +190,7 @@ impl std::fmt::Display for ConfigError {
         match self {
             ConfigError::Io(err) => write!(f, "IO error: {err}"),
             ConfigError::Parse(err) => write!(f, "TOML parse error: {err}"),
+            ConfigError::Validation(msg) => write!(f, "validation error: {msg}"),
         }
     }
 }
@@ -58,9 +200,12 @@ impl std::error::Error for ConfigError {
         match self {
             ConfigError::Io(err) => Some(err),
             ConfigError::Parse(err) => Some(err),
+            ConfigError::Validation(_) => None,
         }
     }
 }
+
+// ── Config trait ─────────────────────────────────────────────────────
 
 /// 配置 trait，定义配置加载行为。
 ///
@@ -73,12 +218,26 @@ pub trait Config: Default + DeserializeOwned {
     /// 编译时内嵌的默认配置内容（通过 include_str! 嵌入）
     const COMPILED_DEFAULT: &'static str = "";
 
+    /// 环境变量前缀，设置后自动扫描匹配的环境变量覆盖配置值。
+    ///
+    /// 例如设置为 `"APP_"` 后，`APP_NAME=prod` 会覆盖 `name` 字段，
+    /// `APP_DATABASE__HOST=db.com` 会覆盖 `database.host` 字段。
+    const ENV_PREFIX: &'static str = "";
+
+    /// 校验已加载的配置。覆盖此方法以添加自定义校验逻辑。
+    fn validate(&self) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
     /// 尝试加载配置，返回 `Result`。
     ///
-    /// 加载逻辑：
+    /// 加载流程：
     /// 1. 既无编译时默认也无运行时文件 → 返回 `Default`
     /// 2. 有编译时默认 → 作为基础
     /// 3. 运行时文件存在 → 深度合并到基础配置上
+    /// 4. 解析 `${VAR}` 环境变量占位符
+    /// 5. 应用 `ENV_PREFIX` 环境变量覆盖
+    /// 6. 执行校验
     fn try_load() -> Result<Self, ConfigError> {
         let has_compiled = !Self::COMPILED_DEFAULT.is_empty();
         let runtime_result = fs::read_to_string(Self::PATH);
@@ -87,7 +246,12 @@ pub trait Config: Default + DeserializeOwned {
         if !has_compiled {
             match &runtime_result {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-                Err(e) => return Err(ConfigError::Io(std::io::Error::new(e.kind(), e.to_string()))),
+                Err(e) => {
+                    return Err(ConfigError::Io(std::io::Error::new(
+                        e.kind(),
+                        e.to_string(),
+                    )))
+                }
                 _ => {}
             }
         }
@@ -109,12 +273,19 @@ pub trait Config: Default + DeserializeOwned {
             Err(e) => return Err(ConfigError::Io(e)),
         }
 
-        base.try_into().map_err(ConfigError::Parse)
+        // 解析 ${VAR} 环境变量占位符
+        resolve_env_vars(&mut base);
+
+        // 应用 ENV_PREFIX 环境变量覆盖
+        apply_env_overrides(&mut base, Self::ENV_PREFIX);
+
+        // 反序列化并校验
+        let config: Self = base.try_into().map_err(ConfigError::Parse)?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// 加载配置，失败时 panic。
-    ///
-    /// 适用于启动阶段配置不可缺失的场景。需要优雅处理错误时，请使用 `try_load()`。
     fn load() -> Self {
         Self::try_load().unwrap_or_else(|e| {
             panic!(
@@ -125,10 +296,11 @@ pub trait Config: Default + DeserializeOwned {
     }
 }
 
+// ── CachedConfig trait ───────────────────────────────────────────────
+
 /// 带缓存的配置 trait。
 ///
 /// 提供全局线程安全的配置缓存，首次访问时自动加载，支持热重载。
-/// 所有 `try_*` 方法返回 `Result`，对应的非 `try_` 方法在失败时 panic。
 pub trait CachedConfig: Config + Sized + Send + Sync + 'static {
     /// 尝试获取缓存实例，首次访问时自动加载。
     fn try_get() -> Result<&'static Self, ConfigError> {
@@ -188,6 +360,8 @@ macro_rules! cached_config {
     };
 }
 
+// ── 全局便捷函数 ─────────────────────────────────────────────────────
+
 /// 全局获取配置（使用缓存）
 pub fn get_config<T: CachedConfig>() -> &'static T {
     T::get()
@@ -206,6 +380,44 @@ pub fn reload_config<T: CachedConfig>() -> &'static T {
 /// 尝试重新从文件加载配置并更新缓存，返回 `Result`
 pub fn try_reload_config<T: CachedConfig>() -> Result<&'static T, ConfigError> {
     T::try_reload()
+}
+
+// ── 文件监听（feature-gated）──────────────────────────────────────────
+
+#[cfg(feature = "watch")]
+pub use notify;
+
+/// 监听配置文件变更并自动热重载。
+///
+/// 返回的 watcher 必须保持存活，否则监听会停止。
+///
+/// ```ignore
+/// let _watcher = watch_config::<AppConfig>().unwrap();
+/// // 配置文件变更时会自动 reload 缓存
+/// ```
+#[cfg(feature = "watch")]
+pub fn watch_config<T: CachedConfig>() -> Result<notify::RecommendedWatcher, ConfigError> {
+    use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+    let path = T::PATH.to_string();
+
+    let mut watcher = RecommendedWatcher::new(
+        move |res: Result<notify::Event, _>| {
+            if let Ok(event) = res {
+                if matches!(event.kind, EventKind::Modify(_)) {
+                    let _ = T::try_reload();
+                }
+            }
+        },
+        notify::Config::default(),
+    )
+    .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+
+    watcher
+        .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
+        .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+
+    Ok(watcher)
 }
 
 pub use anycms_config_macro::config;

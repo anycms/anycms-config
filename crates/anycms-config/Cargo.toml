@@ -6,10 +6,19 @@ description = "AnyCMS config library."
 license.workspace = true
 homepage.workspace = true
 
+[features]
+default = []
+watch = ["notify"]
+
 [dependencies]
 serde = { workspace = true }
 toml = "0.9.5"
 anycms-config-macro = { workspace = true }
+notify = { version = "7", optional = true }
 
 [dev-dependencies]
 serde_json = "1.0.142"
+
+[[example]]
+name = "watch_reload"
+required-features = ["watch"]

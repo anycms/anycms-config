@@ -1,0 +1,7 @@
+name = "my-app"
+version = "1.0.0"
+database_url = "postgres://user:password@localhost:5432/mydb"
+
+[database]
+host = "localhost"
+port = 5432
