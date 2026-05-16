@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "anycms-config"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anycms-config-macro",
  "notify",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "anycms-config-macro"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",

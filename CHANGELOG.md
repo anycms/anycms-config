@@ -1,9 +1,11 @@
-## [0.3.1] - 2026-05-08
+## [0.4.0] - 2026-05-16
 
 ### 🚀 Features
 
 - Add hot-reload support, README, and .gitignore
 - Compile-time config embedding with runtime deep merge
+- Eliminate unsafe and add Result-based error handling
+- Add env var override, validation hook, and file watching
 
 ### 🐛 Bug Fixes
 
