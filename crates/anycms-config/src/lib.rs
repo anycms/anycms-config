@@ -50,8 +50,74 @@ fn registry() -> &'static RwLock<HashMap<TypeId, &'static (dyn Any + Send + Sync
     REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+/// 全局配置覆盖注册表
+fn overrides() -> &'static RwLock<HashMap<String, toml::Value>> {
+    static OVERRIDES: OnceLock<RwLock<HashMap<String, toml::Value>>> = OnceLock::new();
+    OVERRIDES.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 注册配置覆盖值。
+///
+/// 在配置首次加载（`get_config` / `load`）之前调用，key 对应 `Config::KEY`。
+/// `try_load()` 会在环境变量覆盖之后、反序列化之前应用此覆盖。
+pub fn set_override(key: &str, value: toml::Value) {
+    overrides().write().unwrap().insert(key.to_string(), value);
+}
+
+/// 移除已注册的配置覆盖值。
+pub fn remove_override(key: &str) {
+    overrides().write().unwrap().remove(key);
+}
+
+// ── KEY 自动注册表 ──────────────────────────────────────────────────
+
+/// 已注册的配置 KEY 元数据，包含类型名和解析后的 TOML 值。
+pub struct KeyEntry {
+    /// 类型名（如 `my_app::AppConfig`）
+    pub type_name: &'static str,
+    /// 编译时内嵌的默认 TOML 值（仅 COMPILED_DEFAULT 解析结果）
+    pub default: toml::Value,
+    /// 当前生效的完整 TOML 值（合并了文件、环境变量、override 后的结果）
+    pub current: toml::Value,
+}
+
+fn key_registry() -> &'static RwLock<HashMap<&'static str, KeyEntry>> {
+    static KEY_REGISTRY: OnceLock<RwLock<HashMap<&'static str, KeyEntry>>> = OnceLock::new();
+    KEY_REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn register_key_entry(key: &'static str, type_name: &'static str, default: toml::Value, current: toml::Value) {
+    key_registry().write().unwrap().insert(key, KeyEntry {
+        type_name,
+        default,
+        current,
+    });
+}
+
+/// 返回所有已注册的 KEY 列表。
+///
+/// 仅在对应配置类型首次加载后才会有记录。
+pub fn registered_keys() -> Vec<&'static str> {
+    key_registry().read().unwrap().keys().copied().collect()
+}
+
+/// 获取指定 KEY 的元数据（类型名、默认值、当前值）。
+pub fn get_key_entry(key: &str) -> Option<KeyEntry> {
+    key_registry().read().unwrap().get(key).cloned()
+}
+
+impl Clone for KeyEntry {
+    fn clone(&self) -> Self {
+        KeyEntry {
+            type_name: self.type_name,
+            default: self.default.clone(),
+            current: self.current.clone(),
+        }
+    }
+}
+
 /// 深度合并 TOML 值：override 中的字段覆盖 base，缺失字段保留 base 的值
-fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
+pub fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
     match (base, override_val) {
         (toml::Value::Table(base_table), toml::Value::Table(override_table)) => {
             for (key, value) in override_table {
@@ -224,6 +290,12 @@ pub trait Config: Default + DeserializeOwned {
     /// `APP_DATABASE__HOST=db.com` 会覆盖 `database.host` 字段。
     const ENV_PREFIX: &'static str = "";
 
+    /// 配置覆盖键，设置后应用层可通过 `set_override()` 动态覆盖配置值。
+    ///
+    /// 例如设置为 `"app"` 后，`set_override("app", toml_value)` 会在此配置
+    /// 加载时深度合并到基础配置上。
+    const KEY: Option<&'static str> = None;
+
     /// 校验已加载的配置。覆盖此方法以添加自定义校验逻辑。
     fn validate(&self) -> Result<(), ConfigError> {
         Ok(())
@@ -278,6 +350,22 @@ pub trait Config: Default + DeserializeOwned {
 
         // 应用 ENV_PREFIX 环境变量覆盖
         apply_env_overrides(&mut base, Self::ENV_PREFIX);
+
+        // 应用 KEY 对应的注册覆盖
+        if let Some(key) = Self::KEY {
+            // 记录 default（合并文件+环境变量之前）
+            let default_snapshot = base.clone();
+            if let Some(ov) = overrides().read().unwrap().get(key) {
+                merge_toml(&mut base, ov);
+            }
+            // 记录 current（合并 override 之后）
+            register_key_entry(
+                key,
+                std::any::type_name::<Self>(),
+                default_snapshot,
+                base.clone(),
+            );
+        }
 
         // 反序列化并校验
         let config: Self = base.try_into().map_err(ConfigError::Parse)?;
