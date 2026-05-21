@@ -1,4 +1,4 @@
-## [0.4.0] - 2026-05-16
+## [0.5.0] - 2026-05-21
 
 ### 🚀 Features
 
@@ -6,6 +6,7 @@
 - Compile-time config embedding with runtime deep merge
 - Eliminate unsafe and add Result-based error handling
 - Add env var override, validation hook, and file watching
+- Add key-based dynamic config override with auto-registration
 
 ### 🐛 Bug Fixes
 
