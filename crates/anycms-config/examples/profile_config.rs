@@ -44,6 +44,12 @@ fn default_max_conn() -> u32 {
 }
 
 fn main() {
+    // Initialize tracing subscriber to show config loading logs
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_level(true)
+        .init();
+
     let dir = "examples/data";
     if !std::path::Path::new(dir).exists() {
         fs::create_dir_all(dir).unwrap();

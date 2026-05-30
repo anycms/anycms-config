@@ -204,10 +204,22 @@ fn load_profile_toml(
     let path = profile_path(base_path, profile);
     match fs::read_to_string(&path) {
         Ok(content) => {
+            tracing::info!(
+                profile = profile,
+                path = %path,
+                "Loading profile config, overriding base config"
+            );
             let value: toml::Value = toml::from_str(&content).map_err(ConfigError::Parse)?;
             Ok(Some(value))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::debug!(
+                profile = profile,
+                path = %path,
+                "Profile config not found, skipping"
+            );
+            Ok(None)
+        }
         Err(e) => Err(ConfigError::Io(e)),
     }
 }
@@ -419,15 +431,23 @@ pub trait Config: Default + DeserializeOwned {
         // 运行时文件深度合并到基础配置上
         match runtime_result {
             Ok(content) => {
+                tracing::info!(path = Self::PATH, "Loading runtime config");
                 let runtime: toml::Value = toml::from_str(&content).map_err(ConfigError::Parse)?;
                 merge_toml(&mut base, &runtime);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::debug!(path = Self::PATH, "Runtime config not found, using compiled defaults");
+            }
             Err(e) => return Err(ConfigError::Io(e)),
         }
 
         // 合并 profile 特定配置文件（如 app.debug.toml / app.release.toml）
         let profile = detect_profile();
+        tracing::info!(
+            profile = %profile,
+            type_name = std::any::type_name::<Self>(),
+            "Detected config profile"
+        );
         if let Some(profile_value) = load_profile_toml(Self::PATH, &profile)? {
             merge_toml(&mut base, &profile_value);
         }

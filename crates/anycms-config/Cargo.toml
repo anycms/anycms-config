@@ -14,10 +14,12 @@ watch = ["notify"]
 serde = { workspace = true }
 toml = "0.9.5"
 anycms-config-macro = { workspace = true }
+tracing = { workspace = true }
 notify = { version = "7", optional = true }
 
 [dev-dependencies]
 serde_json = "1.0.142"
+tracing-subscriber = "0.3"
 
 [[example]]
 name = "watch_reload"
