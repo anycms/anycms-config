@@ -443,13 +443,27 @@ pub trait Config: Default + DeserializeOwned {
 
         // 合并 profile 特定配置文件（如 app.debug.toml / app.release.toml）
         let profile = detect_profile();
+        let profile_file = profile_path(Self::PATH, &profile);
         tracing::info!(
             profile = %profile,
+            profile_path = %profile_file,
+            base_path = Self::PATH,
             type_name = std::any::type_name::<Self>(),
             "Detected config profile"
         );
         if let Some(profile_value) = load_profile_toml(Self::PATH, &profile)? {
+            let before = base.clone();
             merge_toml(&mut base, &profile_value);
+            tracing::debug!(
+                before = %before,
+                after = %base,
+                "Profile config merged"
+            );
+        } else {
+            tracing::warn!(
+                path = %profile_file,
+                "Profile config file not found, base config unchanged"
+            );
         }
 
         // 解析 ${VAR} 环境变量占位符
