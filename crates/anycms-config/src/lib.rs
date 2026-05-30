@@ -1,10 +1,31 @@
-//! 配置管理模块，支持编译时内嵌、深度合并、全局缓存、环境变量覆盖和热重载。
+//! 配置管理模块，支持编译时内嵌、深度合并、全局缓存、环境变量覆盖、Profile 配置和热重载。
 //!
 //! # 错误处理
 //!
 //! 所有加载操作提供两组 API：
 //! - `try_load()` / `try_get()` / `try_reload()` — 返回 `Result`，适合需要优雅降级的场景
 //! - `load()` / `get()` / `reload()` — 失败时 panic，适合启动阶段配置不可缺的场景
+//!
+//! # Profile 配置
+//!
+//! 支持根据 profile 加载特定配置文件，自动在基础配置文件之后合并 profile 覆盖。
+//!
+//! Profile 检测优先级：
+//! 1. `RUN_PROFILE` 环境变量（运行时覆盖，支持任意值如 `staging`、`production`）
+//! 2. `cfg!(debug_assertions)` 编译时默认（`"debug"` 或 `"release"`）
+//!
+//! 文件命名规则：`app.toml` + profile `"debug"` → `app.debug.toml`
+//!
+//! ```text
+//! 文件布局示例：
+//! config/
+//!   app.toml              # 公共基础配置
+//!   app.debug.toml        # debug 覆盖（可选）
+//!   app.release.toml      # release 覆盖（可选）
+//!   app.staging.toml      # 自定义 profile（可选）
+//! ```
+//!
+//! Profile 文件不存在时静默跳过，不影响加载。
 //!
 //! # 环境变量
 //!
@@ -130,6 +151,64 @@ pub fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
             }
         }
         (base, override_val) => *base = override_val.clone(),
+    }
+}
+
+// ── Profile 配置 ──────────────────────────────────────────────────────
+
+/// 根据基础配置路径和 profile 名称推导 profile 配置文件路径。
+///
+/// # 示例
+///
+/// ```
+/// assert_eq!(anycms_config::profile_path("config/app.toml", "debug"), "config/app.debug.toml");
+/// assert_eq!(anycms_config::profile_path("config/app.toml", "release"), "config/app.release.toml");
+/// ```
+pub fn profile_path(base: &str, profile: &str) -> String {
+    if let Some(stem) = base.strip_suffix(".toml") {
+        format!("{stem}.{profile}.toml")
+    } else {
+        // 非 .toml 扩展名：在扩展名前插入 profile
+        match base.rsplit_once('.') {
+            Some((stem, ext)) => format!("{stem}.{profile}.{ext}"),
+            None => format!("{base}.{profile}"),
+        }
+    }
+}
+
+/// 检测当前活跃的 profile 名称。
+///
+/// 优先级：
+/// 1. `RUN_PROFILE` 环境变量（运行时覆盖，空值视为未设置）
+/// 2. `cfg!(debug_assertions)` 编译时默认（`"debug"` 或 `"release"`）
+pub fn detect_profile() -> String {
+    match std::env::var("RUN_PROFILE") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            if cfg!(debug_assertions) {
+                "debug".to_string()
+            } else {
+                "release".to_string()
+            }
+        }
+    }
+}
+
+/// 尝试加载 profile 配置文件。
+///
+/// 文件不存在时返回 `Ok(None)` 静默跳过，解析错误时返回 `Err`。
+fn load_profile_toml(
+    base_path: &str,
+    profile: &str,
+) -> Result<Option<toml::Value>, ConfigError> {
+    let path = profile_path(base_path, profile);
+    match fs::read_to_string(&path) {
+        Ok(content) => {
+            let value: toml::Value = toml::from_str(&content).map_err(ConfigError::Parse)?;
+            Ok(Some(value))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ConfigError::Io(e)),
     }
 }
 
@@ -307,9 +386,11 @@ pub trait Config: Default + DeserializeOwned {
     /// 1. 既无编译时默认也无运行时文件 → 返回 `Default`
     /// 2. 有编译时默认 → 作为基础
     /// 3. 运行时文件存在 → 深度合并到基础配置上
-    /// 4. 解析 `${VAR}` 环境变量占位符
-    /// 5. 应用 `ENV_PREFIX` 环境变量覆盖
-    /// 6. 执行校验
+    /// 4. Profile 文件存在（如 `app.debug.toml`）→ 深度合并（文件不存在则跳过）
+    /// 5. 解析 `${VAR}` 环境变量占位符
+    /// 6. 应用 `ENV_PREFIX` 环境变量覆盖
+    /// 7. 应用 `KEY` 对应的注册覆盖
+    /// 8. 执行校验
     fn try_load() -> Result<Self, ConfigError> {
         let has_compiled = !Self::COMPILED_DEFAULT.is_empty();
         let runtime_result = fs::read_to_string(Self::PATH);
@@ -343,6 +424,12 @@ pub trait Config: Default + DeserializeOwned {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(ConfigError::Io(e)),
+        }
+
+        // 合并 profile 特定配置文件（如 app.debug.toml / app.release.toml）
+        let profile = detect_profile();
+        if let Some(profile_value) = load_profile_toml(Self::PATH, &profile)? {
+            merge_toml(&mut base, &profile_value);
         }
 
         // 解析 ${VAR} 环境变量占位符
@@ -488,6 +575,7 @@ pub fn watch_config<T: CachedConfig>() -> Result<notify::RecommendedWatcher, Con
     use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
     let path = T::PATH.to_string();
+    let profile_file = profile_path(T::PATH, &detect_profile());
 
     let mut watcher = RecommendedWatcher::new(
         move |res: Result<notify::Event, _>| {
@@ -504,6 +592,13 @@ pub fn watch_config<T: CachedConfig>() -> Result<notify::RecommendedWatcher, Con
     watcher
         .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
         .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+
+    // 同时监听 profile 特定配置文件（仅当文件存在时）
+    if std::path::Path::new(&profile_file).exists() {
+        watcher
+            .watch(std::path::Path::new(&profile_file), RecursiveMode::NonRecursive)
+            .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+    }
 
     Ok(watcher)
 }

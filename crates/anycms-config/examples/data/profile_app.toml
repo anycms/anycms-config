@@ -1,0 +1,9 @@
+# Placeholder — overwritten at runtime by the profile_config example
+name = "my-app"
+debug = false
+log_level = "info"
+
+[database]
+host = "localhost"
+port = 5432
+max_connections = 10
