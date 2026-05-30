@@ -1,4 +1,4 @@
-## [0.5.0] - 2026-05-21
+## [0.6.0] - 2026-05-30
 
 ### 🚀 Features
 
@@ -7,6 +7,7 @@
 - Eliminate unsafe and add Result-based error handling
 - Add env var override, validation hook, and file watching
 - Add key-based dynamic config override with auto-registration
+- Add profile-based config layer support (debug/release/staging)
 
 ### 🐛 Bug Fixes
 
