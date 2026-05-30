@@ -1,4 +1,4 @@
-## [0.6.0] - 2026-05-30
+## [0.6.1] - 2026-05-30
 
 ### 🚀 Features
 
@@ -8,6 +8,8 @@
 - Add env var override, validation hook, and file watching
 - Add key-based dynamic config override with auto-registration
 - Add profile-based config layer support (debug/release/staging)
+- Add tracing logs for config loading and profile merge
+- Enhance profile config tracing with detailed merge diagnostics
 
 ### 🐛 Bug Fixes
 
