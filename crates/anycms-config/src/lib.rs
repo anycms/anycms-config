@@ -262,10 +262,30 @@ fn resolve_env_string(input: &str) -> String {
     result
 }
 
+/// 判断字符串是否为单个 `${VAR}` 或 `${VAR:default}` 占位符（无其他文本）。
+fn is_single_placeholder(s: &str) -> bool {
+    if !s.starts_with("${") || !s.ends_with('}') {
+        return false;
+    }
+    // 内部不含额外的 `${`，确保只有一个占位符
+    s[2..s.len() - 1].find("${").is_none()
+}
+
 /// 递归遍历 TOML 值树，对所有字符串值解析环境变量占位符。
+///
+/// 当字符串为单个 `${...}` 占位符时，替换后自动推断类型（integer / float / boolean），
+/// 使 `"${PORT:5432}"` 能正确反序列化为数值类型。
 fn resolve_env_vars(value: &mut toml::Value) {
     match value {
-        toml::Value::String(s) => *s = resolve_env_string(s),
+        toml::Value::String(s) => {
+            let original = s.clone();
+            let resolved = resolve_env_string(s);
+            if is_single_placeholder(&original) {
+                *value = infer_toml_value(&resolved);
+            } else {
+                *s = resolved;
+            }
+        }
         toml::Value::Table(table) => {
             for (_, v) in table.iter_mut() {
                 resolve_env_vars(v);

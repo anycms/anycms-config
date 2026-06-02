@@ -1,8 +1,11 @@
 
 name = "my-app"
 version = "1.0.0"
-database_url = "postgres://${DB_USER:user}:${DB_PASS:password}@${DB_HOST:localhost}:5432/mydb"
+database_url = "postgres://${DB_USER:user}:${DB_PASS:password}@${DB_HOST:localhost}:${DB_PORT:5432}/mydb"
 
 [database]
-host = "localhost"
-port = 5432
+host = "${DB_HOST:localhost}"
+port = "${DB_PORT:5432}"
+debug = "${DB_DEBUG:false}"
+pool_size = "${DB_POOL_SIZE:10}"
+timeout = "${DB_TIMEOUT:30.5}"
