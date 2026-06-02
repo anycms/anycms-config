@@ -1,4 +1,4 @@
-## [0.6.1] - 2026-05-30
+## [0.7.0] - 2026-06-02
 
 ### 🚀 Features
 
@@ -10,6 +10,7 @@
 - Add profile-based config layer support (debug/release/staging)
 - Add tracing logs for config loading and profile merge
 - Enhance profile config tracing with detailed merge diagnostics
+- Support type inference for single ${VAR:default} placeholders
 
 ### 🐛 Bug Fixes
 
