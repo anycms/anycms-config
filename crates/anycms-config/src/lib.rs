@@ -226,10 +226,75 @@ fn load_profile_toml(
 
 // ── 环境变量解析 ──────────────────────────────────────────────────────
 
+/// 占位符类型提示后缀
+#[derive(Clone, Copy, PartialEq)]
+enum PlaceholderType {
+    Integer,
+    Float,
+    Boolean,
+}
+
+/// 去除占位符内容中的类型提示后缀（`|int`、`|float`、`|bool`）。
+/// 仅在 `|` 之后是已知类型名称时才去除，否则保留原样。
+fn strip_type_hint_suffix(var_part: &str) -> &str {
+    if let Some(idx) = var_part.rfind('|') {
+        let hint = &var_part[idx + 1..];
+        if matches!(hint, "int" | "integer" | "float" | "f64" | "bool" | "boolean") {
+            return &var_part[..idx];
+        }
+    }
+    var_part
+}
+
+/// 从单个占位符 `"${...}"` 中提取类型提示。
+/// 返回 `None` 表示无类型提示（保留为字符串）。
+fn extract_type_hint(placeholder: &str) -> Option<PlaceholderType> {
+    debug_assert!(placeholder.starts_with("${") && placeholder.ends_with('}'));
+    let inner = &placeholder[2..placeholder.len() - 1];
+    let idx = inner.rfind('|')?;
+    let hint = &inner[idx + 1..];
+    match hint {
+        "int" | "integer" => Some(PlaceholderType::Integer),
+        "float" | "f64" => Some(PlaceholderType::Float),
+        "bool" | "boolean" => Some(PlaceholderType::Boolean),
+        _ => None,
+    }
+}
+
+/// 根据类型提示将解析结果转换为对应的 TOML 值。
+fn convert_with_type_hint(resolved: &str, ptype: PlaceholderType) -> toml::Value {
+    match ptype {
+        PlaceholderType::Integer => {
+            if let Ok(i) = resolved.parse::<i64>() {
+                toml::Value::Integer(i)
+            } else {
+                toml::Value::String(resolved.to_string())
+            }
+        }
+        PlaceholderType::Float => {
+            if let Ok(f) = resolved.parse::<f64>() {
+                toml::Value::Float(f)
+            } else {
+                toml::Value::String(resolved.to_string())
+            }
+        }
+        PlaceholderType::Boolean => {
+            if resolved.eq_ignore_ascii_case("true") {
+                toml::Value::Boolean(true)
+            } else if resolved.eq_ignore_ascii_case("false") {
+                toml::Value::Boolean(false)
+            } else {
+                toml::Value::String(resolved.to_string())
+            }
+        }
+    }
+}
+
 /// 解析字符串中的 `${VAR}` 和 `${VAR:default}` 占位符，替换为环境变量值。
 ///
 /// - `${VAR}` → 环境变量值，未设置时保留原始文本
 /// - `${VAR:default}` → 环境变量值，未设置时使用 default
+/// - `${VAR:default|int}` → 同上，并标记为 integer 类型（由 resolve_env_vars 处理）
 fn resolve_env_string(input: &str) -> String {
     let mut result = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
@@ -244,9 +309,11 @@ fn resolve_env_string(input: &str) -> String {
                 }
                 var_part.push(chars.next().unwrap());
             }
+            // 去除类型提示后缀后再解析变量名和默认值
+            let var_part = strip_type_hint_suffix(&var_part);
             let (var_name, default) = match var_part.find(':') {
                 Some(pos) => (&var_part[..pos], Some(&var_part[pos + 1..])),
-                None => (var_part.as_str(), None),
+                None => (var_part, None),
             };
             match std::env::var(var_name) {
                 Ok(val) => result.push_str(&val),
@@ -273,15 +340,19 @@ fn is_single_placeholder(s: &str) -> bool {
 
 /// 递归遍历 TOML 值树，对所有字符串值解析环境变量占位符。
 ///
-/// 当字符串为单个 `${...}` 占位符时，替换后自动推断类型（integer / float / boolean），
-/// 使 `"${PORT:5432}"` 能正确反序列化为数值类型。
+/// 当字符串为单个 `${...|type}` 占位符时，替换后根据类型提示转换为
+/// integer / float / boolean。无类型提示的保持为字符串。
 fn resolve_env_vars(value: &mut toml::Value) {
     match value {
         toml::Value::String(s) => {
             let original = s.clone();
             let resolved = resolve_env_string(s);
             if is_single_placeholder(&original) {
-                *value = infer_toml_value(&resolved);
+                if let Some(ptype) = extract_type_hint(&original) {
+                    *value = convert_with_type_hint(&resolved, ptype);
+                } else {
+                    *s = resolved;
+                }
             } else {
                 *s = resolved;
             }
