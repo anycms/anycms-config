@@ -1,4 +1,4 @@
-## [0.7.0] - 2026-06-02
+## [0.8.0] - 2026-06-03
 
 ### 🚀 Features
 
@@ -15,6 +15,7 @@
 ### 🐛 Bug Fixes
 
 - Use global TypeId registry for shared cache between get() and reload()
+- Use explicit type hints (|int|float|bool) instead of auto-inference
 
 ### 🚜 Refactor
 
