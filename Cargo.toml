@@ -4,9 +4,12 @@ members = ["crates/*"]
 
 [workspace.package]
 version = "0.8.0"
+authors = ["Liangdi <wu@liangdi.me>"]
 license = "MIT"
 homepage = "https://anycms.org"
+repository = "https://github.com/anycms/anycms-config"
 edition = "2024"
+keywords = ["config", "configuration", "toml", "anycms"]
 
 [workspace.dependencies]
 serde = { version = "1.0.219", features = ["derive"] }

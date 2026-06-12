@@ -2,9 +2,12 @@
 name = "anycms-config-macro"
 version.workspace = true
 edition.workspace = true
-description = "AnyCMS config macro library."
+authors.workspace = true
+description = "Procedural macros for anycms-config, providing the #[config] attribute with compile-time embedding."
 license.workspace = true
 homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
 
 [lib]
 proc-macro = true

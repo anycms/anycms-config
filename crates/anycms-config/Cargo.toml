@@ -2,9 +2,12 @@
 name = "anycms-config"
 version.workspace = true
 edition.workspace = true
-description = "AnyCMS config library."
+authors.workspace = true
+description = "AnyCMS configuration library with TOML loading, deep-merge, profiles, and hot-reload."
 license.workspace = true
 homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
 
 [features]
 default = []
