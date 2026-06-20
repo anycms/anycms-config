@@ -1,9 +1,10 @@
 # anycms-config
 
-AnyCMS 配置管理库，支持 TOML 配置文件加载、全局缓存、Profile 配置和热更新。
+AnyCMS 配置管理库，支持 TOML / KDL 多格式配置文件加载、深度合并、全局缓存、Profile 配置和热更新。
 
 ## 功能
 
+- **多格式** — TOML 默认支持；KDL 经可选 `kdl` feature 启用（按文件扩展名或 `Config::FORMAT` 自动选择解析器，KDL 2.0.0）
 - **编译时嵌入** — `#[config]` 宏通过 `include_str!` 在编译时嵌入配置文件内容
 - **深度合并** — 运行时文件深度合并到编译时默认值上，部分覆盖不影响未覆盖字段
 - **Profile 配置** — 根据 debug/release/staging 等 profile 自动加载对应配置文件
@@ -137,6 +138,57 @@ struct AppConfig {
 
 优先级（从低到高）：`Default` → `COMPILED_DEFAULT` → 运行时基础文件 → **Profile 文件** → `${VAR}` 插值 → `ENV_PREFIX` 覆盖 → `set_override()`
 
+### KDL 配置（可选）
+
+除 TOML 外，还支持 [KDL](https://kdl.dev) 2.0.0。启用 `kdl` feature：
+
+```toml
+[dependencies]
+anycms-config = { version = "0.9", features = ["kdl"] }
+```
+
+解析器按 `PATH` 扩展名自动选择（`.kdl` → KDL，其余 → TOML），也可用 `Config::FORMAT` 显式指定：
+
+```rust
+#[config("config/app.kdl")]   // 或对任意扩展名用 const FORMAT: Option<&'static str> = Some("kdl");
+#[derive(Debug, Default, Deserialize)]
+struct AppConfig {
+    name: String,
+    port: i64,
+}
+```
+
+KDL 文档与等价 TOML（二者反序列化到同一 struct）：
+
+```kdl
+name "My App"
+port 8080
+database {
+    host "localhost"
+    port 5432
+}
+server host="a" port=1   // 重复同名 node 折叠为数组，对应 TOML 的 [[server]]
+server host="b" port=2
+```
+
+```toml
+name = "My App"
+port = 8080
+
+[database]
+host = "localhost"
+port = 5432
+
+[[server]]
+host = "a"
+port = 1
+[[server]]
+host = "b"
+port = 2
+```
+
+> 映射要点：嵌套块内的 `host "x"` 是子节点；node 行内的属性用 `key=value`（如 `host="a"`）。运行 `cargo run --example kdl_config --features kdl` 查看完整示例。
+
 ## API
 
 | 函数 | 说明 |
@@ -157,6 +209,7 @@ cargo run --example hot_reload        # 热更新
 cargo run --example profile_config    # Profile 配置（debug/release/staging）
 cargo run --example fallback_default  # 无运行时文件时使用编译时默认值
 cargo run --example without_cache     # 不使用缓存
+cargo run --example kdl_config --features kdl  # KDL 配置加载
 ```
 
 ## License

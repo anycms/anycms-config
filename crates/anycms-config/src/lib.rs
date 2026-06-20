@@ -61,9 +61,88 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value as JsonValue};
+
+/// 格式无关的中间配置值。TOML 与 KDL 均先解析为此类型，再进行合并、环境变量替换等处理。
+///
+/// 注意：TOML 的 `datetime` 会退化为 RFC3339 字符串（`String`），这是该 IR 的已知边界。
+pub type ConfigValue = JsonValue;
+
+/// 配置文件格式。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Format {
+    Toml,
+    Kdl,
+}
+
+/// 根据路径扩展名与可选的显式覆盖推断格式。
+/// `.kdl` → KDL，其余（含 `.toml` 与无扩展名）→ TOML。
+fn detect_format(path: &str, fmt_override: Option<&str>) -> Format {
+    match fmt_override {
+        Some("kdl") => Format::Kdl,
+        Some("toml") => Format::Toml,
+        _ => {
+            if Path::new(path).extension().and_then(|e| e.to_str()) == Some("kdl") {
+                Format::Kdl
+            } else {
+                Format::Toml
+            }
+        }
+    }
+}
+
+/// 将配置文本按指定格式解析为 `ConfigValue`。
+fn parse_config_text(text: &str, fmt: Format) -> Result<ConfigValue, ConfigError> {
+    match fmt {
+        Format::Toml => {
+            let v: toml::Value =
+                toml::from_str(text).map_err(|e| ConfigError::Parse(Box::new(e)))?;
+            Ok(toml_to_config(&v))
+        }
+        Format::Kdl => parse_kdl(text),
+    }
+}
+
+#[cfg(feature = "kdl")]
+fn parse_kdl(text: &str) -> Result<ConfigValue, ConfigError> {
+    use kdl::KdlDocument;
+    let doc: KdlDocument = text.parse().map_err(|e| ConfigError::Parse(Box::new(e)))?;
+    Ok(kdl_doc_to_value(&doc))
+}
+
+#[cfg(not(feature = "kdl"))]
+fn parse_kdl(_text: &str) -> Result<ConfigValue, ConfigError> {
+    Err(ConfigError::Validation(
+        "loading KDL config requires enabling the `kdl` feature".to_string(),
+    ))
+}
+
+/// 将 `toml::Value` 转换为格式无关的 `ConfigValue`。
+///
+/// 关键：TOML 的 `Datetime` 显式转为 RFC3339 字符串（serde_json 无法原生表达 datetime）。
+fn toml_to_config(v: &toml::Value) -> ConfigValue {
+    match v {
+        toml::Value::String(s) => ConfigValue::String(s.clone()),
+        toml::Value::Integer(i) => ConfigValue::Number((*i).into()),
+        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(ConfigValue::Number)
+            .unwrap_or_else(|| ConfigValue::String(f.to_string())),
+        toml::Value::Boolean(b) => ConfigValue::Bool(*b),
+        toml::Value::Datetime(d) => ConfigValue::String(d.to_string()),
+        toml::Value::Array(a) => ConfigValue::Array(a.iter().map(toml_to_config).collect()),
+        toml::Value::Table(t) => {
+            let mut map = Map::new();
+            for (k, val) in t {
+                map.insert(k.clone(), toml_to_config(val));
+            }
+            ConfigValue::Object(map)
+        }
+    }
+}
 
 fn registry() -> &'static RwLock<HashMap<TypeId, &'static (dyn Any + Send + Sync)>> {
     static REGISTRY: OnceLock<RwLock<HashMap<TypeId, &'static (dyn Any + Send + Sync)>>> =
@@ -72,8 +151,8 @@ fn registry() -> &'static RwLock<HashMap<TypeId, &'static (dyn Any + Send + Sync
 }
 
 /// 全局配置覆盖注册表
-fn overrides() -> &'static RwLock<HashMap<String, toml::Value>> {
-    static OVERRIDES: OnceLock<RwLock<HashMap<String, toml::Value>>> = OnceLock::new();
+fn overrides() -> &'static RwLock<HashMap<String, ConfigValue>> {
+    static OVERRIDES: OnceLock<RwLock<HashMap<String, ConfigValue>>> = OnceLock::new();
     OVERRIDES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -81,7 +160,7 @@ fn overrides() -> &'static RwLock<HashMap<String, toml::Value>> {
 ///
 /// 在配置首次加载（`get_config` / `load`）之前调用，key 对应 `Config::KEY`。
 /// `try_load()` 会在环境变量覆盖之后、反序列化之前应用此覆盖。
-pub fn set_override(key: &str, value: toml::Value) {
+pub fn set_override(key: &str, value: ConfigValue) {
     overrides().write().unwrap().insert(key.to_string(), value);
 }
 
@@ -92,14 +171,15 @@ pub fn remove_override(key: &str) {
 
 // ── KEY 自动注册表 ──────────────────────────────────────────────────
 
-/// 已注册的配置 KEY 元数据，包含类型名和解析后的 TOML 值。
+/// 已注册的配置 KEY 元数据，包含类型名与解析后的配置值。
+#[derive(Clone)]
 pub struct KeyEntry {
     /// 类型名（如 `my_app::AppConfig`）
     pub type_name: &'static str,
-    /// 编译时内嵌的默认 TOML 值（仅 COMPILED_DEFAULT 解析结果）
-    pub default: toml::Value,
-    /// 当前生效的完整 TOML 值（合并了文件、环境变量、override 后的结果）
-    pub current: toml::Value,
+    /// 编译时内嵌的默认配置值（COMPILED_DEFAULT 解析结果）
+    pub default: ConfigValue,
+    /// 当前生效的完整配置值（合并了文件、环境变量、override 后的结果）
+    pub current: ConfigValue,
 }
 
 fn key_registry() -> &'static RwLock<HashMap<&'static str, KeyEntry>> {
@@ -107,12 +187,20 @@ fn key_registry() -> &'static RwLock<HashMap<&'static str, KeyEntry>> {
     KEY_REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn register_key_entry(key: &'static str, type_name: &'static str, default: toml::Value, current: toml::Value) {
-    key_registry().write().unwrap().insert(key, KeyEntry {
-        type_name,
-        default,
-        current,
-    });
+fn register_key_entry(
+    key: &'static str,
+    type_name: &'static str,
+    default: ConfigValue,
+    current: ConfigValue,
+) {
+    key_registry().write().unwrap().insert(
+        key,
+        KeyEntry {
+            type_name,
+            default,
+            current,
+        },
+    );
 }
 
 /// 返回所有已注册的 KEY 列表。
@@ -127,23 +215,13 @@ pub fn get_key_entry(key: &str) -> Option<KeyEntry> {
     key_registry().read().unwrap().get(key).cloned()
 }
 
-impl Clone for KeyEntry {
-    fn clone(&self) -> Self {
-        KeyEntry {
-            type_name: self.type_name,
-            default: self.default.clone(),
-            current: self.current.clone(),
-        }
-    }
-}
-
-/// 深度合并 TOML 值：override 中的字段覆盖 base，缺失字段保留 base 的值
-pub fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
+/// 深度合并配置值：override 中的字段覆盖 base，缺失字段保留 base 的值。
+pub fn merge_config(base: &mut ConfigValue, override_val: &ConfigValue) {
     match (base, override_val) {
-        (toml::Value::Table(base_table), toml::Value::Table(override_table)) => {
+        (JsonValue::Object(base_table), JsonValue::Object(override_table)) => {
             for (key, value) in override_table {
                 match base_table.get_mut(key) {
-                    Some(base_value) => merge_toml(base_value, value),
+                    Some(base_value) => merge_config(base_value, value),
                     None => {
                         base_table.insert(key.clone(), value.clone());
                     }
@@ -151,6 +229,100 @@ pub fn merge_toml(base: &mut toml::Value, override_val: &toml::Value) {
             }
         }
         (base, override_val) => *base = override_val.clone(),
+    }
+}
+
+// ── KDL adapter（`kdl` feature）──────────────────────────────────────
+// 将 KDL 文档转换为格式无关的 ConfigValue。
+// 规则：
+//   - 顶层 document → 对象，node 名为键；同名 node 出现 ≥2 次折叠为数组（保持文档序）。
+//   - node 仅 1 个位置参数、无 property、无 children → 标量值。
+//   - 否则 → 对象：property 作为字段，位置参数归入保留键 "_args"，
+//     children 递归合并；值为 Null 的 property 表示键缺失（跳过）。
+
+#[cfg(feature = "kdl")]
+fn kdl_doc_to_value(doc: &kdl::KdlDocument) -> ConfigValue {
+    use std::collections::BTreeMap;
+
+    let mut groups: BTreeMap<String, Vec<&kdl::KdlNode>> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for node in doc.nodes() {
+        let name = node.name().value().to_string();
+        if !groups.contains_key(&name) {
+            order.push(name.clone());
+        }
+        groups.entry(name).or_default().push(node);
+    }
+
+    let mut map = Map::new();
+    for name in order {
+        let nodes = groups.remove(&name).unwrap();
+        if nodes.len() == 1 {
+            map.insert(name, kdl_node_to_value(nodes[0]));
+        } else {
+            let arr: Vec<ConfigValue> = nodes.into_iter().map(kdl_node_to_value).collect();
+            map.insert(name, ConfigValue::Array(arr));
+        }
+    }
+    ConfigValue::Object(map)
+}
+
+#[cfg(feature = "kdl")]
+fn kdl_node_to_value(node: &kdl::KdlNode) -> ConfigValue {
+    let mut args: Vec<&kdl::KdlEntry> = Vec::new();
+    let mut props: Vec<(&str, &kdl::KdlValue)> = Vec::new();
+    for entry in node.entries() {
+        match entry.name() {
+            Some(name) => props.push((name.value(), entry.value())),
+            None => args.push(entry),
+        }
+    }
+    let has_children = node.children().is_some();
+
+    // 规则 A：恰好 1 个位置参数、无 property、无 children → 标量
+    if args.len() == 1 && props.is_empty() && !has_children {
+        return kdl_value_to_json(args[0].value());
+    }
+
+    // 规则 B/C：否则 → 对象
+    let mut map = Map::new();
+    for (name, val) in props {
+        if matches!(val, kdl::KdlValue::Null) {
+            continue;
+        }
+        map.insert(name.to_string(), kdl_value_to_json(val));
+    }
+    if !args.is_empty() {
+        let arr: Vec<ConfigValue> = args.iter().map(|a| kdl_value_to_json(a.value())).collect();
+        if arr.len() == 1 {
+            map.insert("_args".to_string(), arr.into_iter().next().unwrap());
+        } else {
+            map.insert("_args".to_string(), ConfigValue::Array(arr));
+        }
+    }
+    if let Some(children) = node.children()
+        && let JsonValue::Object(child_map) = kdl_doc_to_value(children)
+    {
+        for (k, v) in child_map {
+            map.insert(k, v);
+        }
+    }
+    ConfigValue::Object(map)
+}
+
+#[cfg(feature = "kdl")]
+fn kdl_value_to_json(val: &kdl::KdlValue) -> ConfigValue {
+    match val {
+        kdl::KdlValue::String(s) | kdl::KdlValue::RawString(s) => JsonValue::String(s.clone()),
+        kdl::KdlValue::Base2(i)
+        | kdl::KdlValue::Base8(i)
+        | kdl::KdlValue::Base10(i)
+        | kdl::KdlValue::Base16(i) => JsonValue::Number((*i).into()),
+        kdl::KdlValue::Base10Float(f) => serde_json::Number::from_f64(*f)
+            .map(JsonValue::Number)
+            .unwrap_or_else(|| JsonValue::String(f.to_string())),
+        kdl::KdlValue::Bool(b) => JsonValue::Bool(*b),
+        kdl::KdlValue::Null => JsonValue::Null,
     }
 }
 
@@ -194,13 +366,14 @@ pub fn detect_profile() -> String {
     }
 }
 
-/// 尝试加载 profile 配置文件。
+/// 尝试加载 profile 配置文件（格式跟随 base 配置）。
 ///
 /// 文件不存在时返回 `Ok(None)` 静默跳过，解析错误时返回 `Err`。
-fn load_profile_toml(
+fn load_profile(
     base_path: &str,
     profile: &str,
-) -> Result<Option<toml::Value>, ConfigError> {
+    fmt: Format,
+) -> Result<Option<ConfigValue>, ConfigError> {
     let path = profile_path(base_path, profile);
     match fs::read_to_string(&path) {
         Ok(content) => {
@@ -209,7 +382,7 @@ fn load_profile_toml(
                 path = %path,
                 "Loading profile config, overriding base config"
             );
-            let value: toml::Value = toml::from_str(&content).map_err(ConfigError::Parse)?;
+            let value = parse_config_text(&content, fmt)?;
             Ok(Some(value))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -261,30 +434,32 @@ fn extract_type_hint(placeholder: &str) -> Option<PlaceholderType> {
     }
 }
 
-/// 根据类型提示将解析结果转换为对应的 TOML 值。
-fn convert_with_type_hint(resolved: &str, ptype: PlaceholderType) -> toml::Value {
+/// 根据类型提示将解析结果转换为对应的配置值。
+fn convert_with_type_hint(resolved: &str, ptype: PlaceholderType) -> ConfigValue {
     match ptype {
         PlaceholderType::Integer => {
             if let Ok(i) = resolved.parse::<i64>() {
-                toml::Value::Integer(i)
+                ConfigValue::Number(i.into())
             } else {
-                toml::Value::String(resolved.to_string())
+                ConfigValue::String(resolved.to_string())
             }
         }
         PlaceholderType::Float => {
             if let Ok(f) = resolved.parse::<f64>() {
-                toml::Value::Float(f)
+                serde_json::Number::from_f64(f)
+                    .map(ConfigValue::Number)
+                    .unwrap_or_else(|| ConfigValue::String(resolved.to_string()))
             } else {
-                toml::Value::String(resolved.to_string())
+                ConfigValue::String(resolved.to_string())
             }
         }
         PlaceholderType::Boolean => {
             if resolved.eq_ignore_ascii_case("true") {
-                toml::Value::Boolean(true)
+                ConfigValue::Bool(true)
             } else if resolved.eq_ignore_ascii_case("false") {
-                toml::Value::Boolean(false)
+                ConfigValue::Bool(false)
             } else {
-                toml::Value::String(resolved.to_string())
+                ConfigValue::String(resolved.to_string())
             }
         }
     }
@@ -338,13 +513,13 @@ fn is_single_placeholder(s: &str) -> bool {
     s[2..s.len() - 1].find("${").is_none()
 }
 
-/// 递归遍历 TOML 值树，对所有字符串值解析环境变量占位符。
+/// 递归遍历配置值树，对所有字符串值解析环境变量占位符。
 ///
 /// 当字符串为单个 `${...|type}` 占位符时，替换后根据类型提示转换为
 /// integer / float / boolean。无类型提示的保持为字符串。
-fn resolve_env_vars(value: &mut toml::Value) {
+fn resolve_env_vars(value: &mut ConfigValue) {
     match value {
-        toml::Value::String(s) => {
+        ConfigValue::String(s) => {
             let original = s.clone();
             let resolved = resolve_env_string(s);
             if is_single_placeholder(&original) {
@@ -357,21 +532,21 @@ fn resolve_env_vars(value: &mut toml::Value) {
                 *s = resolved;
             }
         }
-        toml::Value::Table(table) => {
+        ConfigValue::Object(table) => {
             for (_, v) in table.iter_mut() {
                 resolve_env_vars(v);
             }
         }
-        toml::Value::Array(arr) => arr.iter_mut().for_each(resolve_env_vars),
+        ConfigValue::Array(arr) => arr.iter_mut().for_each(resolve_env_vars),
         _ => {}
     }
 }
 
-/// 根据环境变量前缀覆盖 TOML 配置值。
+/// 根据环境变量前缀覆盖配置值。
 ///
 /// 映射规则：`PREFIX_SECTION__KEY` → `section.key`
 /// 使用 `__`（双下划线）表示嵌套层级，单下划线视为键名的一部分。
-fn apply_env_overrides(base: &mut toml::Value, prefix: &str) {
+fn apply_env_overrides(base: &mut ConfigValue, prefix: &str) {
     if prefix.is_empty() {
         return;
     }
@@ -381,43 +556,45 @@ fn apply_env_overrides(base: &mut toml::Value, prefix: &str) {
                 continue;
             }
             let path: Vec<String> = rest.split("__").map(|s| s.to_lowercase()).collect();
-            set_toml_path(base, &path, value);
+            set_config_path(base, &path, value);
         }
     }
 }
 
-/// 根据 TOML 路径设置值，自动创建中间表。
-fn set_toml_path(value: &mut toml::Value, path: &[String], env_value: String) {
+/// 根据路径设置配置值，自动创建中间对象。
+fn set_config_path(value: &mut ConfigValue, path: &[String], env_value: String) {
     if path.is_empty() {
         return;
     }
-    if let toml::Value::Table(table) = value {
+    if let ConfigValue::Object(table) = value {
         if path.len() == 1 {
-            table.insert(path[0].clone(), infer_toml_value(&env_value));
+            table.insert(path[0].clone(), infer_value(&env_value));
         } else {
             let child = table
-                .entry(&path[0])
-                .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-            set_toml_path(child, &path[1..], env_value);
+                .entry(path[0].clone())
+                .or_insert_with(|| ConfigValue::Object(Map::new()));
+            set_config_path(child, &path[1..], env_value);
         }
     }
 }
 
-/// 将环境变量字符串推断为合适的 TOML 值类型。
-fn infer_toml_value(s: &str) -> toml::Value {
+/// 将环境变量字符串推断为合适的配置值类型。
+fn infer_value(s: &str) -> ConfigValue {
     if s.eq_ignore_ascii_case("true") {
-        return toml::Value::Boolean(true);
+        return ConfigValue::Bool(true);
     }
     if s.eq_ignore_ascii_case("false") {
-        return toml::Value::Boolean(false);
+        return ConfigValue::Bool(false);
     }
     if let Ok(i) = s.parse::<i64>() {
-        return toml::Value::Integer(i);
+        return ConfigValue::Number(i.into());
     }
-    if let Ok(f) = s.parse::<f64>() {
-        return toml::Value::Float(f);
+    if let Ok(f) = s.parse::<f64>()
+        && let Some(n) = serde_json::Number::from_f64(f)
+    {
+        return ConfigValue::Number(n);
     }
-    toml::Value::String(s.to_string())
+    ConfigValue::String(s.to_string())
 }
 
 // ── 错误类型 ─────────────────────────────────────────────────────────
@@ -427,8 +604,8 @@ fn infer_toml_value(s: &str) -> toml::Value {
 pub enum ConfigError {
     /// 读取配置文件时发生 I/O 错误
     Io(std::io::Error),
-    /// TOML 解析或反序列化失败
-    Parse(toml::de::Error),
+    /// 配置解析或反序列化失败（可能来自 TOML / KDL / serde_json）
+    Parse(Box<dyn std::error::Error + Send + Sync>),
     /// 配置校验失败
     Validation(String),
 }
@@ -437,7 +614,7 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigError::Io(err) => write!(f, "IO error: {err}"),
-            ConfigError::Parse(err) => write!(f, "TOML parse error: {err}"),
+            ConfigError::Parse(err) => write!(f, "parse error: {err}"),
             ConfigError::Validation(msg) => write!(f, "validation error: {msg}"),
         }
     }
@@ -447,7 +624,7 @@ impl std::error::Error for ConfigError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ConfigError::Io(err) => Some(err),
-            ConfigError::Parse(err) => Some(err),
+            ConfigError::Parse(err) => Some(err.as_ref()),
             ConfigError::Validation(_) => None,
         }
     }
@@ -474,9 +651,14 @@ pub trait Config: Default + DeserializeOwned {
 
     /// 配置覆盖键，设置后应用层可通过 `set_override()` 动态覆盖配置值。
     ///
-    /// 例如设置为 `"app"` 后，`set_override("app", toml_value)` 会在此配置
+    /// 例如设置为 `"app"` 后，`set_override("app", config_value)` 会在此配置
     /// 加载时深度合并到基础配置上。
     const KEY: Option<&'static str> = None;
+
+    /// 显式指定配置格式（`"toml"` 或 `"kdl"`）。
+    ///
+    /// 为 `None` 时按 `PATH` 扩展名推断：`.kdl` → KDL，其余 → TOML。
+    const FORMAT: Option<&'static str> = None;
 
     /// 校验已加载的配置。覆盖此方法以添加自定义校验逻辑。
     fn validate(&self) -> Result<(), ConfigError> {
@@ -497,6 +679,7 @@ pub trait Config: Default + DeserializeOwned {
     fn try_load() -> Result<Self, ConfigError> {
         let has_compiled = !Self::COMPILED_DEFAULT.is_empty();
         let runtime_result = fs::read_to_string(Self::PATH);
+        let fmt = detect_format(Self::PATH, Self::FORMAT);
 
         // 既无编译时默认，运行时文件也不存在 → Default
         if !has_compiled {
@@ -513,18 +696,18 @@ pub trait Config: Default + DeserializeOwned {
         }
 
         // 解析编译时默认作为基础
-        let mut base: toml::Value = if has_compiled {
-            toml::from_str(Self::COMPILED_DEFAULT).map_err(ConfigError::Parse)?
+        let mut base: ConfigValue = if has_compiled {
+            parse_config_text(Self::COMPILED_DEFAULT, fmt)?
         } else {
-            toml::Value::Table(toml::map::Map::new())
+            ConfigValue::Object(Map::new())
         };
 
         // 运行时文件深度合并到基础配置上
         match runtime_result {
             Ok(content) => {
                 tracing::info!(path = Self::PATH, "Loading runtime config");
-                let runtime: toml::Value = toml::from_str(&content).map_err(ConfigError::Parse)?;
-                merge_toml(&mut base, &runtime);
+                let runtime = parse_config_text(&content, fmt)?;
+                merge_config(&mut base, &runtime);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 tracing::debug!(path = Self::PATH, "Runtime config not found, using compiled defaults");
@@ -542,9 +725,9 @@ pub trait Config: Default + DeserializeOwned {
             type_name = std::any::type_name::<Self>(),
             "Detected config profile"
         );
-        if let Some(profile_value) = load_profile_toml(Self::PATH, &profile)? {
+        if let Some(profile_value) = load_profile(Self::PATH, &profile, fmt)? {
             let before = base.clone();
-            merge_toml(&mut base, &profile_value);
+            merge_config(&mut base, &profile_value);
             tracing::debug!(
                 before = %before,
                 after = %base,
@@ -565,10 +748,10 @@ pub trait Config: Default + DeserializeOwned {
 
         // 应用 KEY 对应的注册覆盖
         if let Some(key) = Self::KEY {
-            // 记录 default（合并文件+环境变量之前）
+            // 记录 default（合并 override 之前）
             let default_snapshot = base.clone();
             if let Some(ov) = overrides().read().unwrap().get(key) {
-                merge_toml(&mut base, ov);
+                merge_config(&mut base, ov);
             }
             // 记录 current（合并 override 之后）
             register_key_entry(
@@ -580,7 +763,7 @@ pub trait Config: Default + DeserializeOwned {
         }
 
         // 反序列化并校验
-        let config: Self = base.try_into().map_err(ConfigError::Parse)?;
+        let config: Self = serde_json::from_value(base).map_err(|e| ConfigError::Parse(Box::new(e)))?;
         config.validate()?;
         Ok(config)
     }
@@ -704,25 +887,23 @@ pub fn watch_config<T: CachedConfig>() -> Result<notify::RecommendedWatcher, Con
 
     let mut watcher = RecommendedWatcher::new(
         move |res: Result<notify::Event, _>| {
-            if let Ok(event) = res {
-                if matches!(event.kind, EventKind::Modify(_)) {
-                    let _ = T::try_reload();
-                }
+            if let Ok(event) = res && matches!(event.kind, EventKind::Modify(_)) {
+                let _ = T::try_reload();
             }
         },
         notify::Config::default(),
     )
-    .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+    .map_err(|e| ConfigError::Io(std::io::Error::other(e.to_string())))?;
 
     watcher
         .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
-        .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+        .map_err(|e| ConfigError::Io(std::io::Error::other(e.to_string())))?;
 
     // 同时监听 profile 特定配置文件（仅当文件存在时）
     if std::path::Path::new(&profile_file).exists() {
         watcher
             .watch(std::path::Path::new(&profile_file), RecursiveMode::NonRecursive)
-            .map_err(|e| ConfigError::Io(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())))?;
+            .map_err(|e| ConfigError::Io(std::io::Error::other(e.to_string())))?;
     }
 
     Ok(watcher)

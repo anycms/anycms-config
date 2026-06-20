@@ -1,4 +1,5 @@
 /target
 **/*.rs.bk
 examples/data/compiled_app.toml
+crates/anycms-config/test_*.toml
 crates/*/CHANGELOG.md

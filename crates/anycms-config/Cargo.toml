@@ -3,7 +3,7 @@ name = "anycms-config"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "AnyCMS configuration library with TOML loading, deep-merge, profiles, and hot-reload."
+description = "AnyCMS configuration library with multi-format (TOML/KDL) loading, deep-merge, profiles, and hot-reload."
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
@@ -12,18 +12,24 @@ keywords.workspace = true
 [features]
 default = []
 watch = ["notify"]
+kdl = ["dep:kdl"]
 
 [dependencies]
 serde = { workspace = true }
+serde_json = "1.0.142"
 toml = "0.9.5"
+kdl = { version = "4.7", optional = true }
 anycms-config-macro = { workspace = true }
 tracing = { workspace = true }
 notify = { version = "7", optional = true }
 
 [dev-dependencies]
-serde_json = "1.0.142"
 tracing-subscriber = "0.3"
 
 [[example]]
 name = "watch_reload"
 required-features = ["watch"]
+
+[[example]]
+name = "kdl_config"
+required-features = ["kdl"]

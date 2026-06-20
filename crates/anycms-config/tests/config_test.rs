@@ -2,71 +2,124 @@ use anycms_config::{Config, ConfigError};
 use serde::Deserialize;
 use std::fs;
 
-// ── 原有测试（保持不变）──────────────────────────────────────────────
+// ── 基础加载测试 ─────────────────────────────────────────────────────
+// 每个测试使用独立的 struct + 文件路径，避免并行测试竞争文件内容
+// （与下方 profile 测试遵循同一规约）。
 
 #[derive(Default, Deserialize, PartialEq, Debug)]
 #[allow(dead_code)]
-struct TestConfig {
+struct TestConfigLoading {
     title: String,
 }
 
-impl Config for TestConfig {
-    const PATH: &'static str = "test_config.toml";
+impl Config for TestConfigLoading {
+    const PATH: &'static str = "test_config_loading.toml";
 }
 
 #[test]
 fn test_config_loading() {
-    let path = "test_config.toml";
+    let path = "test_config_loading.toml";
     fs::write(path, "title = \"Test Title\"").unwrap();
 
-    let config = TestConfig::load();
+    let config = TestConfigLoading::load();
     assert_eq!(config.title, "Test Title");
 
     fs::remove_file(path).unwrap();
 }
 
+#[derive(Default, Deserialize, PartialEq, Debug)]
+#[allow(dead_code)]
+struct TestConfigDefault {
+    title: String,
+}
+
+impl Config for TestConfigDefault {
+    const PATH: &'static str = "test_config_default.toml";
+}
+
 #[test]
 fn test_config_default() {
-    let _ = fs::remove_file("test_config.toml");
+    let _ = fs::remove_file("test_config_default.toml");
 
-    let config = TestConfig::load();
+    let config = TestConfigDefault::load();
     assert_eq!(config.title, "");
+}
+
+#[derive(Default, Deserialize, PartialEq, Debug)]
+#[allow(dead_code)]
+struct TestConfigParseError {
+    title: String,
+}
+
+impl Config for TestConfigParseError {
+    const PATH: &'static str = "test_config_parse_err.toml";
 }
 
 #[test]
 #[should_panic(expected = "Failed to load config")]
 fn test_config_parse_error() {
-    let path = "test_config.toml";
+    let path = "test_config_parse_err.toml";
+    let _ = fs::remove_file(path); // 清理上次 should_panic 运行残留
     fs::write(path, "invalid toml content").unwrap();
 
-    TestConfig::load();
+    TestConfigParseError::load();
+}
+
+#[derive(Default, Deserialize, PartialEq, Debug)]
+#[allow(dead_code)]
+struct TestTryLoadSuccess {
+    title: String,
+}
+
+impl Config for TestTryLoadSuccess {
+    const PATH: &'static str = "test_try_load_success.toml";
 }
 
 #[test]
 fn test_try_load_success() {
-    let path = "test_config.toml";
+    let path = "test_try_load_success.toml";
     fs::write(path, "title = \"Hello\"").unwrap();
 
-    let config = TestConfig::try_load().unwrap();
+    let config = TestTryLoadSuccess::try_load().unwrap();
     assert_eq!(config.title, "Hello");
 
     fs::remove_file(path).unwrap();
 }
 
+#[derive(Default, Deserialize, PartialEq, Debug)]
+#[allow(dead_code)]
+struct TestTryLoadMissing {
+    title: String,
+}
+
+impl Config for TestTryLoadMissing {
+    const PATH: &'static str = "test_try_load_missing.toml";
+}
+
 #[test]
 fn test_try_load_missing_file_falls_back_to_default() {
-    let _ = fs::remove_file("test_config.toml");
+    let _ = fs::remove_file("test_try_load_missing.toml");
 
-    let config = TestConfig::try_load().unwrap();
+    let config = TestTryLoadMissing::try_load().unwrap();
     assert_eq!(config.title, "");
+}
+
+#[derive(Default, Deserialize, PartialEq, Debug)]
+#[allow(dead_code)]
+struct TestTryLoadParseError {
+    title: String,
+}
+
+impl Config for TestTryLoadParseError {
+    const PATH: &'static str = "test_try_load_parse_err.toml";
 }
 
 #[test]
 fn test_try_load_parse_error() {
-    let path = "test_config.toml";
+    let path = "test_try_load_parse_err.toml";
     fs::write(path, "invalid toml {{[").unwrap();
 
-    let result = TestConfig::try_load();
+    let result = TestTryLoadParseError::try_load();
     assert!(result.is_err());
     match result.unwrap_err() {
         ConfigError::Parse(_) => {}

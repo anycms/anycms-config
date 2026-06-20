@@ -4,10 +4,10 @@
 //!
 //! Demonstrates:
 //! - #[config(..., key = "app")] enables dynamic override
-//! - set_override() registers a TOML value before loading
+//! - set_override() registers a config value (`serde_json::Value`) before loading
 //! - registered_keys() / get_key_entry() query metadata
 
-use anycms_config::{config, get_config, get_key_entry, registered_keys, set_override};
+use anycms_config::{config, get_config, get_key_entry, registered_keys, set_override, ConfigValue};
 use serde::Deserialize;
 
 #[config("examples/data/override_app.toml", key = "app")]
@@ -33,15 +33,22 @@ fn main() {
 
     if let Some(entry) = get_key_entry("app") {
         println!("type_name:       {}", entry.type_name);
-        println!("default (toml):  {}", entry.default);
-        println!("current (toml):  {}", entry.current);
+        println!(
+            "default:         {}",
+            serde_json::to_string_pretty(&entry.default).unwrap()
+        );
+        println!(
+            "current:         {}",
+            serde_json::to_string_pretty(&entry.current).unwrap()
+        );
     }
 
     // --- Apply override (simulating DB-loaded config) ---
     println!("\n=== 2. Override from \"database\" ===");
-    let db_override = r#"name = "My CMS (Production)"
-max_connections = 100"#;
-    let override_value: toml::Value = toml::from_str(db_override).unwrap();
+    let override_value: ConfigValue = serde_json::from_str(
+        r#"{"name": "My CMS (Production)", "max_connections": 100}"#,
+    )
+    .unwrap();
     println!("override value:  {}", override_value);
 
     set_override("app", override_value);
@@ -54,8 +61,8 @@ max_connections = 100"#;
 
     // Check metadata after override
     if let Some(entry) = get_key_entry("app") {
-        println!("\ndefault (toml):  {}", entry.default);
-        println!("current (toml):  {}", entry.current);
+        println!("\ndefault:         {}", serde_json::to_string_pretty(&entry.default).unwrap());
+        println!("current:         {}", serde_json::to_string_pretty(&entry.current).unwrap());
     }
 
     // --- Diff: which fields were overridden ---
@@ -65,16 +72,18 @@ max_connections = 100"#;
     }
 }
 
-fn show_diff(default: &toml::Value, current: &toml::Value) {
+fn show_diff(default: &ConfigValue, current: &ConfigValue) {
     match (default, current) {
-        (toml::Value::Table(d), toml::Value::Table(c)) => {
+        (ConfigValue::Object(d), ConfigValue::Object(c)) => {
             for (key, c_val) in c {
-                if let Some(d_val) = d.get(key) {
-                    if d_val != c_val {
+                match d.get(key) {
+                    Some(d_val) if d_val != c_val => {
                         println!("  {} : {} -> {}", key, d_val, c_val);
                     }
-                } else {
-                    println!("  {} : (new) -> {}", key, c_val);
+                    None => {
+                        println!("  {} : (new) -> {}", key, c_val);
+                    }
+                    _ => {}
                 }
             }
         }

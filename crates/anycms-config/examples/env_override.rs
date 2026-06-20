@@ -18,6 +18,7 @@ use std::fs;
 #[derive(Debug, Default, Deserialize)]
 struct AppConfig {
     name: String,
+    #[allow(dead_code)]
     version: String,
     database_url: String,
     auth_password: String,
